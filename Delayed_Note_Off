@@ -1,0 +1,103 @@
+desc:Smart Delayed Note Release
+
+slider1:500<0,4000,1>Release Time (ms)
+
+in_pin:none
+out_pin:none
+
+@init
+
+// Memoria independiente para que los arrays no se sobreescriban entre sí
+release_active = 0;   // Posiciones 0 a 127
+release_timer  = 128; // Posiciones 128 a 255
+release_chan   = 256; // Posiciones 256 a 383
+
+i = 0;
+loop(128,
+    release_active[i] = 0;
+    release_timer[i]  = 0;
+    release_chan[i]   = 0;
+    i += 1;
+);
+
+@slider
+// Convertir los milisegundos del slider a cantidad de samples
+release_samples = (slider1 / 1000) * srate;
+
+@block
+
+// PROCESAR MENSAJES MIDI ENTRANTES
+while (
+    midirecv(offset, msg1, msg23) ?
+    (
+        status = msg1 & 0xF0;
+        chan   = msg1 & 0x0F;
+
+        note = msg23 & 0x7F;
+        vel  = (msg23 >> 8) & 0x7F;
+
+        // NOTE ON
+        status == 0x90 && vel > 0 ?
+        (
+            // Si hay un release demorado pendiente para esta misma nota:
+            release_active[note] ?
+            (
+                // Mandar el NOTE OFF viejo INMEDIATAMENTE
+                midisend(
+                    offset,
+                    0x80 | release_chan[note],
+                    note // vel = 0 está implícito
+                );
+
+                release_active[note] = 0;
+            );
+
+            // Dejar pasar el NOTE ON nuevo
+            midisend(offset, msg1, msg23);
+        )
+
+        // NOTE OFF
+        : (
+            status == 0x80 || (status == 0x90 && vel == 0) ?
+            (
+                // NO mandarlo aún. Retenerlo e iniciar el temporizador.
+                release_active[note] = 1;
+                release_timer[note]  = release_samples;
+                release_chan[note]   = chan;
+            )
+
+            // Todo lo demás (Pitchbend, CC, etc.) pasa intacto
+            : (
+                midisend(offset, msg1, msg23);
+            );
+        );
+
+        1; // Mantener el bucle while iterando
+    );
+);
+
+// PROCESAR LOS TIMERS DE NOTAS RETENIDAS
+i = 0;
+loop(128,
+    release_active[i] ?
+    (
+        // Restar los samples de este bloque al temporizador
+        release_timer[i] -= samplesblock;
+
+        // Si el tiempo de retención se acabó:
+        release_timer[i] <= 0 ?
+        (
+            // Mandar el Note Off definitivo
+            midisend(
+                0, // offset 0 (principio del bloque actual)
+                0x80 | release_chan[i],
+                i
+            );
+
+            // Limpiar el estado de la nota
+            release_active[i] = 0;
+        );
+    );
+
+    i += 1;
+);

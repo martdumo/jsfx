@@ -1,0 +1,69 @@
+desc:CC64 to Kick Trigger
+
+slider1:36<0,127,1>Output Note
+slider2:100<1,500,1>Note Length (ms)
+slider3:120<1,127,1>Velocity
+slider4:64<0,127,1>CC Number
+slider5:64<0,127,1>Threshold
+
+in_pin:none
+out_pin:none
+
+@init
+note_active = 0;
+note_counter = 0;
+
+@slider
+note_length_samples = (slider2 / 1000) * srate;
+
+@block
+
+while (
+    midirecv(offset, msg1, msg23) ?
+    (
+        status = msg1 & $xF0;
+        channel = msg1 & $x0F;
+
+        // CC message
+        status == $xB0 ?
+        (
+            cc_num = msg23 & $x7F;
+            cc_val = (msg23 >> 8) & $x7F;
+
+            cc_num == slider4 && cc_val >= slider5 && note_active == 0 ?
+            (
+                // NOTE ON
+                midisend(
+                    offset,
+                    $x90 | channel,
+                    slider1 | (slider3 << 8)
+                );
+
+                note_active = 1;
+                note_counter = note_length_samples;
+            );
+        );
+
+        // passthrough
+        midisend(offset, msg1, msg23);
+
+        1;
+    );
+);
+
+// automatic NOTE OFF
+note_active ?
+(
+    note_counter -= samplesblock;
+
+    note_counter <= 0 ?
+    (
+        midisend(
+            0,
+            $x80,
+            slider1
+        );
+
+        note_active = 0;
+    );
+);
